@@ -14,10 +14,10 @@
 <style>
   :root {
     --bg: #f3f5f7; --card: #fff; --ink: #0d1b26; --muted: #5d6b77; --line: #e1e6ea;
-    --blue: #009de0; --blue-ink: #fff; --ok: #1f8a4c; --warn: #c26a00; --bad: #c0392b;
+    --blue: #009de0; --blue-ink: #fff; --ok: #1f8a4c; --warn: #c26a00; --bad: #c0392b; --remote: #8e44ad;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #0b1d2a; --card: #12293a; --ink: #eef3f6; --muted: #93a6b4; --line: #1f3a4e; }
+    :root { --bg: #0b1d2a; --card: #12293a; --ink: #eef3f6; --muted: #93a6b4; --line: #1f3a4e; --remote: #c08be0; }
   }
   * { box-sizing: border-box; }
   body {
@@ -71,6 +71,11 @@
   .day-list li.target .t, .day-list li.target .ct { color: var(--blue); }
   .day-list li.past { opacity: .45; }
   .day-list li.opt .t, .day-list li.opt .ct { text-decoration: line-through; color: var(--muted); }
+  .day-list li.remote .t, .day-list li.remote .ct { color: var(--remote); }
+  .day-list li.remote { border-left: 3px solid var(--remote); padding-left: 8px; }
+  .tag.remote { color: var(--remote); border-color: currentColor; align-self: flex-start; margin-top: 2px; }
+  .note { text-align: center; padding: 22px 16px; }
+  .note .big { font-size: 20px; font-weight: 700; color: var(--remote); }
 </style>
 </head>
 <body>
@@ -121,7 +126,8 @@ function prep(data) {
     uz_rtu: data.uz_rtu.map(p),
     uz_majam: data.uz_majam.map(p),
     classes: data.classes.map(c => ({ ...c, start: new Date(c.start), end: new Date(c.end),
-      opt: OPTIONAL.some(k => c.title.toLowerCase().includes(k)) })),
+      opt: OPTIONAL.some(k => c.title.toLowerCase().includes(k)),
+      remote: /^att[āa]lin/i.test((c.loc || "").trim()) })),
   };
 }
 
@@ -139,9 +145,13 @@ function upcomingDays(now) {
   return [...m.values()];
 }
 
-// Which class of the day you travel for: the first one, or (if already at RTU) one after a long break
+// Classes you actually have to travel to (not optional, not remote)
+const onSite = cls => cls.filter(c => !c.opt && !c.remote);
+
+// Which class of the day you travel for: the first on-site one, or (if already at RTU) one after a long break
 function travelTarget(cls, now) {
-  const req = cls.filter(c => !c.opt);
+  const req = onSite(cls);
+  if (!req.length) return null;
   if (req[0].start > now) return req[0];
   return req.find(c => c.start > now && startsBlock(c, req)) || null;
 }
@@ -184,7 +194,8 @@ function render() {
   }
 
   const req = day.filter(c => !c.opt), nOpt = day.length - req.length;
-  const first = day[0].start, last = req.at(-1);
+  const nRemote = req.filter(c => c.remote).length, site = onSite(day);
+  const first = day[0].start, last = site.at(-1);
   const isToday = dayKey(first) === dayKey(now);
   const rel = dayLabel(first, now);
   const target = travelTarget(day, now);
@@ -193,14 +204,14 @@ function render() {
       <button id="prev" ${chosen <= 0 ? "disabled" : ""} aria-label="Iepriekšējā diena">‹</button>
       <div class="class-info">
         <div class="class-title">${cap(fmtDay.format(first))}</div>
-        <div class="muted small">${rel === "šodien" || rel === "rīt" ? rel + " · " : ""}${req.length} ${req.length % 10 === 1 && req.length % 100 !== 11 ? "nodarbība" : "nodarbības"}${nOpt ? ` (+${nOpt} neobligāta${nOpt > 1 ? "s" : ""})` : ""}</div>
+        <div class="muted small">${rel === "šodien" || rel === "rīt" ? rel + " · " : ""}${req.length} ${req.length % 10 === 1 && req.length % 100 !== 11 ? "nodarbība" : "nodarbības"}${nRemote ? ` · ${nRemote} attālināti` : ""}${nOpt ? ` (+${nOpt} neobligāta${nOpt > 1 ? "s" : ""})` : ""}</div>
       </div>
       <button id="next" ${chosen >= days.length - 1 ? "disabled" : ""} aria-label="Nākamā diena">›</button>
     </div>
     <ul class="list day-list">${day.map(c => `
-      <li class="${c === target ? "target" : ""} ${c.end <= now ? "past" : ""} ${c.opt ? "opt" : ""}">
+      <li class="${c === target ? "target" : ""} ${c.end <= now ? "past" : ""} ${c.opt ? "opt" : ""} ${c.remote ? "remote" : ""}">
         <span class="t">${hm(c.start)}</span>
-        <span class="ci"><span class="ct">${esc(c.title)}</span><span class="muted small">${c.opt ? "nav jāiet · " : ""}${esc(c.loc || "")}</span></span>
+        <span class="ci"><span class="ct">${esc(c.title)}</span>${c.remote ? `<span class="tag remote">attālināti</span>` : `<span class="muted small">${c.opt ? "nav jāiet · " : ""}${esc(c.loc || "")}</span>`}</span>
       </li>`).join("")}</ul></div>`;
 
   if (target) {
@@ -237,9 +248,11 @@ function render() {
   }
 
   // Trips home after the day's last class (shown first when you're already at RTU)
-  const homeFrom = last.end > now ? last.end : now;
-  const home = DATA.uz_majam.filter(t => t.dep >= homeFrom).slice(0, 4);
-  const homeCard = home.length ? `<div class="card"><h2>Uz mājām · ${esc(DATA.to)} · pēc ${hm(last.end)}</h2>
+  const homeFrom = last && last.end > now ? last.end : now;
+  const home = last ? DATA.uz_majam.filter(t => t.dep >= homeFrom).slice(0, 4) : [];
+  const homeCard = !last ? `<div class="card note"><div class="big">Šodien nekur nav jābrauc</div>
+    <div class="muted small" style="margin-top:6px">Visas nodarbības ir attālināti</div></div>`.replace("Šodien", isToday ? "Šodien" : "Šajā dienā")
+    : home.length ? `<div class="card"><h2>Uz mājām · ${esc(DATA.to)} · pēc ${hm(last.end)}</h2>
     ${tripList(home, esc(DATA.from))}</div>` : "";
   if (!target) html = html.replace(/(<\/ul><\/div>)/, "$1" + homeCard);
 
