@@ -70,6 +70,7 @@
   .day-list .ct { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .day-list li.target .t, .day-list li.target .ct { color: var(--blue); }
   .day-list li.past { opacity: .45; }
+  .day-list li.opt .t, .day-list li.opt .ct { text-decoration: line-through; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -78,7 +79,10 @@
 <script>
 const TZ = "Europe/Riga";
 const DEFAULTS = { pref: "12", walk: 5, toRoom: 8, margin: 2 };
+// Classes you don't have to attend: shown, but ignored for travel times (match by part of the title)
+const OPTIONAL = ["fizikālo likumu praktiskie pielietojumi", "elementārās matemātikas pamatnodaļas"];
 const AT_CAMPUS_GAP = 90; // min: if a class ended this recently, you're probably still at RTU
+const HOME_LINGER = 60;   // min: after the last class, keep showing the day (with trips home) this long
 
 function loadSettings() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("tb-settings") || "{}") }; }
@@ -116,7 +120,8 @@ function prep(data) {
     ...data,
     uz_rtu: data.uz_rtu.map(p),
     uz_majam: data.uz_majam.map(p),
-    classes: data.classes.map(c => ({ ...c, start: new Date(c.start), end: new Date(c.end) })),
+    classes: data.classes.map(c => ({ ...c, start: new Date(c.start), end: new Date(c.end),
+      opt: OPTIONAL.some(k => c.title.toLowerCase().includes(k)) })),
   };
 }
 
@@ -129,15 +134,16 @@ function startsBlock(c, all) {
 // Days that still have classes ahead (a day stays until its last class ends)
 function upcomingDays(now) {
   const m = new Map();
-  for (const c of DATA.classes) if (c.end > now && !m.has(dayKey(c.start))) m.set(dayKey(c.start), []);
+  for (const c of DATA.classes) if (!c.opt && c.end.getTime() + HOME_LINGER * MIN > now && !m.has(dayKey(c.start))) m.set(dayKey(c.start), []);
   for (const c of DATA.classes) { const d = m.get(dayKey(c.start)); if (d) d.push(c); }
   return [...m.values()];
 }
 
 // Which class of the day you travel for: the first one, or (if already at RTU) one after a long break
 function travelTarget(cls, now) {
-  if (cls[0].start > now) return cls[0];
-  return cls.find(c => c.start > now && startsBlock(c, cls)) || null;
+  const req = cls.filter(c => !c.opt);
+  if (req[0].start > now) return req[0];
+  return req.find(c => c.start > now && startsBlock(c, req)) || null;
 }
 
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
@@ -159,7 +165,7 @@ function plan(cls, now) {
 function tripList(trips, place, extra) {
   return `<ul class="list">${trips.map(t => `
     <li><span class="t">${hm(t.dep)}</span>${badge(t.r)}
-      <span class="muted small">${place} ${hm(t.arr)}</span>
+      <span class="muted small">${typeof place === "function" ? place(t) : place} ${hm(t.arr)}</span>
       <span class="r">${extra ? extra(t) : ""}</span></li>`).join("")}</ul>`;
 }
 
@@ -177,7 +183,8 @@ function render() {
     return;
   }
 
-  const first = day[0].start, last = day.at(-1);
+  const req = day.filter(c => !c.opt), nOpt = day.length - req.length;
+  const first = day[0].start, last = req.at(-1);
   const isToday = dayKey(first) === dayKey(now);
   const rel = dayLabel(first, now);
   const target = travelTarget(day, now);
@@ -186,14 +193,14 @@ function render() {
       <button id="prev" ${chosen <= 0 ? "disabled" : ""} aria-label="Iepriekšējā diena">‹</button>
       <div class="class-info">
         <div class="class-title">${cap(fmtDay.format(first))}</div>
-        <div class="muted small">${rel === "šodien" || rel === "rīt" ? rel + " · " : ""}${day.length} ${day.length % 10 === 1 && day.length % 100 !== 11 ? "nodarbība" : "nodarbības"}</div>
+        <div class="muted small">${rel === "šodien" || rel === "rīt" ? rel + " · " : ""}${req.length} ${req.length % 10 === 1 && req.length % 100 !== 11 ? "nodarbība" : "nodarbības"}${nOpt ? ` (+${nOpt} neobligāta${nOpt > 1 ? "s" : ""})` : ""}</div>
       </div>
       <button id="next" ${chosen >= days.length - 1 ? "disabled" : ""} aria-label="Nākamā diena">›</button>
     </div>
     <ul class="list day-list">${day.map(c => `
-      <li class="${c === target ? "target" : ""} ${c.end <= now ? "past" : ""}">
+      <li class="${c === target ? "target" : ""} ${c.end <= now ? "past" : ""} ${c.opt ? "opt" : ""}">
         <span class="t">${hm(c.start)}</span>
-        <span class="ci"><span class="ct">${esc(c.title)}</span>${c.loc ? `<span class="muted small">${esc(c.loc)}</span>` : ""}</span>
+        <span class="ci"><span class="ct">${esc(c.title)}</span><span class="muted small">${c.opt ? "nav jāiet · " : ""}${esc(c.loc || "")}</span></span>
       </li>`).join("")}</ul></div>`;
 
   if (target) {
@@ -224,7 +231,7 @@ function render() {
     for (const t of P.others) alt.push({ ...t, note: "arī laikā" });
     for (const t of P.late) alt.push({ ...t, note: "kavēsi", late: true });
     if (alt.length) {
-      html += `<div class="card"><h2>Rezerves varianti</h2>${tripList(alt, kindLv(alt[0].k) + " · " + esc(DATA.to),
+      html += `<div class="card"><h2>Rezerves varianti</h2>${tripList(alt, t => kindLv(t.k) + " · " + esc(DATA.to),
         t => `<span class="tag ${t.late ? "late" : ""}">${t.note}</span>`)}</div>`;
     }
   }
