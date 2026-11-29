@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trolejbuss">
+<meta name="theme-color" content="#0b1d2a">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<title>Kurš trolejbuss?</title>
+<style>
+  :root {
+    --bg: #f3f5f7; --card: #fff; --ink: #0d1b26; --muted: #5d6b77; --line: #e1e6ea;
+    --blue: #009de0; --blue-ink: #fff; --ok: #1f8a4c; --warn: #c26a00; --bad: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1d2a; --card: #12293a; --ink: #eef3f6; --muted: #93a6b4; --line: #1f3a4e; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  }
+  main { max-width: 460px; margin: 0 auto; display: grid; gap: 14px; }
+  .card { background: var(--card); border-radius: 18px; padding: 16px; border: 1px solid var(--line); }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+
+  .class-nav { display: flex; align-items: center; gap: 8px; }
+  .class-nav button { flex: none; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line);
+    background: transparent; color: var(--ink); font-size: 20px; line-height: 1; }
+  .class-nav button:disabled { opacity: .3; }
+  .class-info { flex: 1; min-width: 0; text-align: center; }
+  .class-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .hero { text-align: center; padding: 22px 16px; }
+  .badge { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 30px;
+    padding: 0 8px; border-radius: 8px; background: var(--muted); color: #fff; font-weight: 700; font-size: 16px; }
+  .badge.pref { background: var(--blue); color: var(--blue-ink); }
+  .hero .badge { min-width: 64px; height: 64px; font-size: 34px; border-radius: 16px; }
+  .hero .time { font-size: 44px; font-weight: 700; letter-spacing: -.02em; margin-top: 10px; font-variant-numeric: tabular-nums; }
+  .hero .leave { font-size: 18px; margin-top: 2px; }
+  .hero .count { display: inline-block; margin-top: 10px; padding: 4px 12px; border-radius: 99px;
+    background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); font-weight: 600; }
+  .hero .count.soon { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
+  .hero .count.gone { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
+  .hero.late .time { color: var(--bad); }
+
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list li { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+  ul.list li:first-child { border-top: 0; }
+  ul.list .t { font-weight: 600; font-variant-numeric: tabular-nums; min-width: 48px; }
+  ul.list .r { margin-left: auto; text-align: right; }
+  .tag { white-space: nowrap; font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  .tag.late { color: var(--bad); border-color: currentColor; }
+
+  details summary { cursor: pointer; color: var(--muted); }
+  .settings { display: grid; grid-template-columns: 1fr auto; gap: 10px 12px; align-items: center; margin-top: 12px; }
+  .settings input { width: 70px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--ink); font-size: 16px; text-align: right; }
+  .stale { color: var(--warn); }
+</style>
+</head>
+<body>
+<main id="app"><div class="card muted">Ielādē sarakstu…</div></main>
+
+<script>
+const TZ = "Europe/Riga";
+const DEFAULTS = { pref: "12", walk: 5, toRoom: 8, margin: 2 };
+const AT_CAMPUS_GAP = 90; // min: if a class ended this recently, you're probably still at RTU
+
+function loadSettings() {
+  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("tb-settings") || "{}") }; }
+  catch { return { ...DEFAULTS }; }
+}
+function saveSettings(s) { try { localStorage.setItem("tb-settings", JSON.stringify(s)); } catch {} }
+
+let S = loadSettings(), DATA = null, chosen = null;
+
+const fmtTime = new Intl.DateTimeFormat("lv-LV", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+const fmtDay = new Intl.DateTimeFormat("lv-LV", { timeZone: TZ, weekday: "long", day: "numeric", month: "long" });
+const dayKey = d => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(d);
+const hm = d => fmtTime.format(d);
+const MIN = 60000;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function dayLabel(d, now) {
+  const k = dayKey(d);
+  if (k === dayKey(now)) return "šodien";
+  if (k === dayKey(new Date(now.getTime() + 864e5))) return "rīt";
+  return fmtDay.format(d);
+}
+function inMin(ms) {
+  const m = Math.round(ms / MIN);
+  if (m < 60) return `pēc ${m} min`;
+  const h = Math.floor(m / 60), r = m % 60;
+  return `pēc ${h} h${r ? " " + r + " min" : ""}`;
+}
+const badge = r => `<span class="badge ${r === S.pref ? "pref" : ""}">${esc(r)}</span>`;
+const kindLv = k => ({ trolejbuss: "trolejbuss", autobuss: "autobuss", tramvajs: "tramvajs" }[k] || k);
+
+function prep(data) {
+  const p = x => ({ ...x, dep: new Date(x.dep), arr: new Date(x.arr) });
+  return {
+    ...data,
+    uz_rtu: data.uz_rtu.map(p),
+    uz_majam: data.uz_majam.map(p),
+    classes: data.classes.map(c => ({ ...c, start: new Date(c.start), end: new Date(c.end) })),
+  };
+}
+
+// Is this class the first of a block (not right after another class the same day)?
+function startsBlock(c, all) {
+  return !all.some(p => p !== c && dayKey(p.start) === dayKey(c.start) &&
+    p.end <= c.start && (c.start - p.end) / MIN < AT_CAMPUS_GAP);
+}
+
+function defaultClassIndex(classes, now) {
+  const atCampus = classes.some(p => p.start <= now && (now - p.end) / MIN < AT_CAMPUS_GAP);
+  const i = classes.findIndex(c => c.start > now && (!atCampus || startsBlock(c, classes)));
+  return i >= 0 ? i : classes.findIndex(c => c.start > now);
+}
+
+function plan(cls, now) {
+  const deadline = new Date(cls.start - (S.toRoom + S.margin) * MIN);
+  const catchable = new Date(now.getTime() + S.walk * MIN);
+  const window = new Date(cls.start - 3 * 3600e3);
+  const inTime = DATA.uz_rtu.filter(t => t.arr <= deadline && t.dep >= catchable && t.dep >= window);
+  const pref = inTime.filter(t => t.r === S.pref);
+  const best = pref.at(-1) || null;
+  const safer = pref.length > 1 ? pref.at(-2) : null;
+  const others = inTime.filter(t => t.r !== S.pref && (!best || t.dep > best.dep)).reverse().slice(0, 3);
+  const fallback = best ? null : inTime.at(-1) || null;
+  const late = (best || fallback) ? [] : DATA.uz_rtu.filter(t => t.dep >= catchable).slice(0, 3);
+  return { deadline, best, safer, others, fallback, late };
+}
+
+function render() {
+  const now = new Date();
+  const app = document.getElementById("app");
+  const classes = DATA.classes.filter(c => c.end > now);
+  if (chosen === null || chosen >= classes.length) {
+    const all = DATA.classes, i = defaultClassIndex(all, now);
+    chosen = Math.max(0, i >= 0 ? classes.indexOf(all[i]) : 0);
+  }
+  const cls = classes[chosen];
+  let html = "";
+
+  if (!cls) {
+    html += `<div class="card muted">Nākamajās dienās nodarbību kalendārā nav.</div>`;
+  } else {
+    const P = plan(cls, now);
+    html += `<div class="card"><div class="class-nav">
+      <button id="prev" ${chosen <= 0 ? "disabled" : ""} aria-label="Iepriekšējā">‹</button>
+      <div class="class-info">
+        <div class="class-title">${esc(cls.title)}</div>
+        <div class="muted small">${dayLabel(cls.start, now)}, ${hm(cls.start)}${cls.loc ? " · " + esc(cls.loc) : ""}</div>
+      </div>
+      <button id="next" ${chosen >= classes.length - 1 ? "disabled" : ""} aria-label="Nākamā">›</button>
+    </div></div>`;
+
+    const main = P.best || P.fallback;
+    if (main) {
+      const leave = new Date(main.dep - S.walk * MIN);
+      const toLeave = leave - now;
+      const cls2 = toLeave < 3 * MIN ? "soon" : "";
+      const countTxt = toLeave <= 0 ? "ej tagad!" : `jāiziet ${inMin(toLeave)}`;
+      html += `<div class="card hero">
+        ${badge(main.r)}
+        <div class="time">${hm(main.dep)}</div>
+        <div class="leave">${esc(DATA.from)} · izej ${hm(leave)}</div>
+        <div class="muted small">${esc(DATA.to)} ${hm(main.arr)} · nodarbība ${hm(cls.start)}</div>
+        ${toLeave < 12 * 3600e3 ? `<div class="count ${cls2}">${countTxt}</div>` : ""}
+        ${!P.best ? `<div class="small" style="margin-top:10px;color:var(--warn)">Ar ${esc(S.pref)}. laikā vairs nepaspēsi</div>` : ""}
+      </div>`;
+    } else {
+      html += `<div class="card hero late">
+        <div class="time">Nokavēsi</div>
+        <div class="muted">Neviens tiešais reiss vairs neatbrauc līdz ${hm(P.deadline)}</div>
+      </div>`;
+    }
+
+    const alt = [];
+    if (P.safer) alt.push({ ...P.safer, note: "drošāk" });
+    for (const t of P.others) alt.push({ ...t, note: "arī laikā" });
+    for (const t of P.late) alt.push({ ...t, note: "kavēsi", late: true });
+    if (alt.length) {
+      html += `<div class="card"><h2>Rezerves varianti</h2><ul class="list">${alt.map(t => `
+        <li><span class="t">${hm(t.dep)}</span>${badge(t.r)}
+          <span class="muted small">${kindLv(t.k)} · ${esc(DATA.to)} ${hm(t.arr)}</span>
+          <span class="r"><span class="tag ${t.late ? "late" : ""}">${t.note}</span></span></li>`).join("")}
+      </ul></div>`;
+    }
+  }
+
+  const nextOut = DATA.uz_rtu.filter(t => t.dep >= now).slice(0, 5);
+  if (nextOut.length) {
+    html += `<div class="card"><h2>Nākamie reisi · ${esc(DATA.from)}</h2><ul class="list">${nextOut.map(t => `
+      <li><span class="t">${hm(t.dep)}</span>${badge(t.r)}
+        <span class="muted small">${esc(DATA.to)} ${hm(t.arr)}</span>
+        <span class="r muted small">${inMin(t.dep - now)}</span></li>`).join("")}</ul></div>`;
+  }
+
+  const lastToday = DATA.classes.filter(c => dayKey(c.start) === dayKey(now) && c.start <= now).at(-1);
+  const homeFrom = lastToday && lastToday.end > now ? lastToday.end : now;
+  const home = DATA.uz_majam.filter(t => t.dep >= homeFrom).slice(0, 4);
+  const classesLeftToday = DATA.classes.some(c => dayKey(c.start) === dayKey(now) && c.start > now);
+  if (home.length && (lastToday || !classesLeftToday)) {
+    html += `<div class="card"><h2>Uz mājām · ${esc(DATA.to)}${homeFrom > now ? " · pēc " + hm(homeFrom) : ""}</h2>
+      <ul class="list">${home.map(t => `
+      <li><span class="t">${hm(t.dep)}</span>${badge(t.r)}
+        <span class="muted small">${esc(DATA.from)} ${hm(t.arr)}</span></li>`).join("")}</ul></div>`;
+  }
+
+  const gen = new Date(DATA.generated);
+  const stale = now - gen > 2 * 864e5;
+  html += `<div class="card"><details><summary>Iestatījumi</summary>
+    <div class="settings">
+      <label for="s-pref">Mīļākais maršruts</label><input id="s-pref" value="${esc(S.pref)}" inputmode="numeric">
+      <label for="s-walk">No mājām līdz pieturai, min</label><input id="s-walk" type="number" min="0" value="${S.walk}">
+      <label for="s-room">No Ķīpsalas pieturas līdz auditorijai, min</label><input id="s-room" type="number" min="0" value="${S.toRoom}">
+      <label for="s-margin">Rezerve, min</label><input id="s-margin" type="number" min="0" value="${S.margin}">
+    </div></details>
+    <div class="small ${stale ? "stale" : "muted"}" style="margin-top:10px">
+      Saraksts atjaunināts ${dayLabel(gen, now)} ${hm(gen)}${stale ? " — var būt novecojis" : ""}
+    </div></div>`;
+
+  app.innerHTML = html;
+  const b = (id, f) => { const el = document.getElementById(id); if (el) el.onclick = f; };
+  b("prev", () => { chosen--; render(); });
+  b("next", () => { chosen++; render(); });
+  for (const [id, key, num] of [["s-pref", "pref", false], ["s-walk", "walk", true], ["s-room", "toRoom", true], ["s-margin", "margin", true]]) {
+    const el = document.getElementById(id);
+    el.onchange = () => { S[key] = num ? Math.max(0, +el.value || 0) : el.value.trim() || DEFAULTS.pref; saveSettings(S); render(); };
+  }
+}
+
+async function load() {
+  try {
+    const r = await fetch("data.json", { cache: "no-cache" });
+    if (!r.ok) throw new Error(r.status);
+    DATA = prep(await r.json());
+    render();
+  } catch (e) {
+    document.getElementById("app").innerHTML =
+      `<div class="card">Neizdevās ielādēt sarakstu (${esc(e.message)}). Pārbaudi, vai GitHub Action ir izveidojis <b>data.json</b>.</div>`;
+  }
+}
+
+load();
+setInterval(() => DATA && !document.querySelector("details[open]") && render(), 30000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>
