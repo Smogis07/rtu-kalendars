@@ -1,0 +1,46 @@
+name: Trolejbusa saraksts
+
+on:
+  schedule:
+    - cron: "7 4 * * *"    # ~06:07 Rīgas laikā, after the calendar update (03:17 UTC)
+  push:
+    paths:
+      - "**.ics"
+      - "scripts/build_trolejbuss.py"
+  workflow_dispatch:       # "Run workflow" button for a manual update
+
+permissions:
+  contents: write
+
+concurrency:
+  group: trolejbuss
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install icalendar recurring-ical-events
+
+      - name: Build trolejbuss/data.json
+        env:
+          FROM_STOP: "Bajāru iela"
+          TO_STOP: "Ķīpsala"
+          ICS_SOURCE: "rtu.ics"
+        run: python scripts/build_trolejbuss.py
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add trolejbuss/data.json trolejbuss/icon.png
+          git diff --cached --quiet && exit 0
+          git commit -m "Trolejbusa saraksts atjaunināts"
+          git pull --rebase
+          git push
