@@ -64,6 +64,12 @@
   .settings input { width: 70px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
     background: var(--bg); color: var(--ink); font-size: 16px; text-align: right; }
   .stale { color: var(--warn); }
+  .day-list { margin-top: 12px; }
+  .day-list li { align-items: flex-start; }
+  .day-list .ci { display: flex; flex-direction: column; min-width: 0; }
+  .day-list .ct { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .day-list li.target .t, .day-list li.target .ct { color: var(--blue); }
+  .day-list li.past { opacity: .45; }
 </style>
 </head>
 <body>
@@ -120,11 +126,21 @@ function startsBlock(c, all) {
     p.end <= c.start && (c.start - p.end) / MIN < AT_CAMPUS_GAP);
 }
 
-function defaultClassIndex(classes, now) {
-  const atCampus = classes.some(p => p.start <= now && (now - p.end) / MIN < AT_CAMPUS_GAP);
-  const i = classes.findIndex(c => c.start > now && (!atCampus || startsBlock(c, classes)));
-  return i >= 0 ? i : classes.findIndex(c => c.start > now);
+// Days that still have classes ahead (a day stays until its last class ends)
+function upcomingDays(now) {
+  const m = new Map();
+  for (const c of DATA.classes) if (c.end > now && !m.has(dayKey(c.start))) m.set(dayKey(c.start), []);
+  for (const c of DATA.classes) { const d = m.get(dayKey(c.start)); if (d) d.push(c); }
+  return [...m.values()];
 }
+
+// Which class of the day you travel for: the first one, or (if already at RTU) one after a long break
+function travelTarget(cls, now) {
+  if (cls[0].start > now) return cls[0];
+  return cls.find(c => c.start > now && startsBlock(c, cls)) || null;
+}
+
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 
 function plan(cls, now) {
   const deadline = new Date(cls.start - (S.toRoom + S.margin) * MIN);
@@ -140,30 +156,48 @@ function plan(cls, now) {
   return { deadline, best, safer, others, fallback, late };
 }
 
+function tripList(trips, place, extra) {
+  return `<ul class="list">${trips.map(t => `
+    <li><span class="t">${hm(t.dep)}</span>${badge(t.r)}
+      <span class="muted small">${place} ${hm(t.arr)}</span>
+      <span class="r">${extra ? extra(t) : ""}</span></li>`).join("")}</ul>`;
+}
+
 function render() {
   const now = new Date();
   const app = document.getElementById("app");
-  const classes = DATA.classes.filter(c => c.end > now);
-  if (chosen === null || chosen >= classes.length) {
-    const all = DATA.classes, i = defaultClassIndex(all, now);
-    chosen = Math.max(0, i >= 0 ? classes.indexOf(all[i]) : 0);
-  }
-  const cls = classes[chosen];
+  const days = upcomingDays(now);
+  if (chosen === null || chosen >= days.length) chosen = 0;
+  const day = days[chosen];
   let html = "";
 
-  if (!cls) {
-    html += `<div class="card muted">Nākamajās dienās nodarbību kalendārā nav.</div>`;
-  } else {
-    const P = plan(cls, now);
-    html += `<div class="card"><div class="class-nav">
-      <button id="prev" ${chosen <= 0 ? "disabled" : ""} aria-label="Iepriekšējā">‹</button>
-      <div class="class-info">
-        <div class="class-title">${esc(cls.title)}</div>
-        <div class="muted small">${dayLabel(cls.start, now)}, ${hm(cls.start)}${cls.loc ? " · " + esc(cls.loc) : ""}</div>
-      </div>
-      <button id="next" ${chosen >= classes.length - 1 ? "disabled" : ""} aria-label="Nākamā">›</button>
-    </div></div>`;
+  if (!day) {
+    app.innerHTML = `<div class="card muted">Nākamajās dienās nodarbību kalendārā nav.</div>` + footer(now);
+    bindSettings();
+    return;
+  }
 
+  const first = day[0].start, last = day.at(-1);
+  const isToday = dayKey(first) === dayKey(now);
+  const rel = dayLabel(first, now);
+  const target = travelTarget(day, now);
+
+  html += `<div class="card"><div class="class-nav">
+      <button id="prev" ${chosen <= 0 ? "disabled" : ""} aria-label="Iepriekšējā diena">‹</button>
+      <div class="class-info">
+        <div class="class-title">${cap(fmtDay.format(first))}</div>
+        <div class="muted small">${rel === "šodien" || rel === "rīt" ? rel + " · " : ""}${day.length} ${day.length % 10 === 1 && day.length % 100 !== 11 ? "nodarbība" : "nodarbības"}</div>
+      </div>
+      <button id="next" ${chosen >= days.length - 1 ? "disabled" : ""} aria-label="Nākamā diena">›</button>
+    </div>
+    <ul class="list day-list">${day.map(c => `
+      <li class="${c === target ? "target" : ""} ${c.end <= now ? "past" : ""}">
+        <span class="t">${hm(c.start)}</span>
+        <span class="ci"><span class="ct">${esc(c.title)}</span>${c.loc ? `<span class="muted small">${esc(c.loc)}</span>` : ""}</span>
+      </li>`).join("")}</ul></div>`;
+
+  if (target) {
+    const P = plan(target, now);
     const main = P.best || P.fallback;
     if (main) {
       const leave = new Date(main.dep - S.walk * MIN);
@@ -174,7 +208,7 @@ function render() {
         ${badge(main.r)}
         <div class="time">${hm(main.dep)}</div>
         <div class="leave">${esc(DATA.from)} · izej ${hm(leave)}</div>
-        <div class="muted small">${esc(DATA.to)} ${hm(main.arr)} · nodarbība ${hm(cls.start)}</div>
+        <div class="muted small">${esc(DATA.to)} ${hm(main.arr)} · nodarbība ${hm(target.start)}</div>
         ${toLeave < 12 * 3600e3 ? `<div class="count ${cls2}">${countTxt}</div>` : ""}
         ${!P.best ? `<div class="small" style="margin-top:10px;color:var(--warn)">Ar ${esc(S.pref)}. laikā vairs nepaspēsi</div>` : ""}
       </div>`;
@@ -190,36 +224,36 @@ function render() {
     for (const t of P.others) alt.push({ ...t, note: "arī laikā" });
     for (const t of P.late) alt.push({ ...t, note: "kavēsi", late: true });
     if (alt.length) {
-      html += `<div class="card"><h2>Rezerves varianti</h2><ul class="list">${alt.map(t => `
-        <li><span class="t">${hm(t.dep)}</span>${badge(t.r)}
-          <span class="muted small">${kindLv(t.k)} · ${esc(DATA.to)} ${hm(t.arr)}</span>
-          <span class="r"><span class="tag ${t.late ? "late" : ""}">${t.note}</span></span></li>`).join("")}
-      </ul></div>`;
+      html += `<div class="card"><h2>Rezerves varianti</h2>${tripList(alt, kindLv(alt[0].k) + " · " + esc(DATA.to),
+        t => `<span class="tag ${t.late ? "late" : ""}">${t.note}</span>`)}</div>`;
     }
   }
 
-  const nextOut = DATA.uz_rtu.filter(t => t.dep >= now).slice(0, 5);
-  if (nextOut.length) {
-    html += `<div class="card"><h2>Nākamie reisi · ${esc(DATA.from)}</h2><ul class="list">${nextOut.map(t => `
-      <li><span class="t">${hm(t.dep)}</span>${badge(t.r)}
-        <span class="muted small">${esc(DATA.to)} ${hm(t.arr)}</span>
-        <span class="r muted small">${inMin(t.dep - now)}</span></li>`).join("")}</ul></div>`;
-  }
-
-  const lastToday = DATA.classes.filter(c => dayKey(c.start) === dayKey(now) && c.start <= now).at(-1);
-  const homeFrom = lastToday && lastToday.end > now ? lastToday.end : now;
+  // Trips home after the day's last class (shown first when you're already at RTU)
+  const homeFrom = last.end > now ? last.end : now;
   const home = DATA.uz_majam.filter(t => t.dep >= homeFrom).slice(0, 4);
-  const classesLeftToday = DATA.classes.some(c => dayKey(c.start) === dayKey(now) && c.start > now);
-  if (home.length && (lastToday || !classesLeftToday)) {
-    html += `<div class="card"><h2>Uz mājām · ${esc(DATA.to)}${homeFrom > now ? " · pēc " + hm(homeFrom) : ""}</h2>
-      <ul class="list">${home.map(t => `
-      <li><span class="t">${hm(t.dep)}</span>${badge(t.r)}
-        <span class="muted small">${esc(DATA.from)} ${hm(t.arr)}</span></li>`).join("")}</ul></div>`;
-  }
+  const homeCard = home.length ? `<div class="card"><h2>Uz mājām · ${esc(DATA.to)} · pēc ${hm(last.end)}</h2>
+    ${tripList(home, esc(DATA.from))}</div>` : "";
+  if (!target) html = html.replace(/(<\/ul><\/div>)/, "$1" + homeCard);
 
+  if (isToday && target) {
+    const nextOut = DATA.uz_rtu.filter(t => t.dep >= now).slice(0, 5);
+    if (nextOut.length) html += `<div class="card"><h2>Nākamie reisi · ${esc(DATA.from)}</h2>
+      ${tripList(nextOut, esc(DATA.to), t => `<span class="muted small">${inMin(t.dep - now)}</span>`)}</div>`;
+  }
+  if (target) html += homeCard;
+
+  app.innerHTML = html + footer(now);
+  const b = (id, f) => { const el = document.getElementById(id); if (el) el.onclick = f; };
+  b("prev", () => { chosen--; render(); });
+  b("next", () => { chosen++; render(); });
+  bindSettings();
+}
+
+function footer(now) {
   const gen = new Date(DATA.generated);
   const stale = now - gen > 2 * 864e5;
-  html += `<div class="card"><details><summary>Iestatījumi</summary>
+  return `<div class="card"><details><summary>Iestatījumi</summary>
     <div class="settings">
       <label for="s-pref">Mīļākais maršruts</label><input id="s-pref" value="${esc(S.pref)}" inputmode="numeric">
       <label for="s-walk">No mājām līdz pieturai, min</label><input id="s-walk" type="number" min="0" value="${S.walk}">
@@ -229,11 +263,9 @@ function render() {
     <div class="small ${stale ? "stale" : "muted"}" style="margin-top:10px">
       Saraksts atjaunināts ${dayLabel(gen, now)} ${hm(gen)}${stale ? " — var būt novecojis" : ""}
     </div></div>`;
+}
 
-  app.innerHTML = html;
-  const b = (id, f) => { const el = document.getElementById(id); if (el) el.onclick = f; };
-  b("prev", () => { chosen--; render(); });
-  b("next", () => { chosen++; render(); });
+function bindSettings() {
   for (const [id, key, num] of [["s-pref", "pref", false], ["s-walk", "walk", true], ["s-room", "toRoom", true], ["s-margin", "margin", true]]) {
     const el = document.getElementById(id);
     el.onchange = () => { S[key] = num ? Math.max(0, +el.value || 0) : el.value.trim() || DEFAULTS.pref; saveSettings(S); render(); };
@@ -254,7 +286,7 @@ async function load() {
 
 load();
 setInterval(() => DATA && !document.querySelector("details[open]") && render(), 30000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { chosen = null; load(); } });
 </script>
 </body>
 </html>
